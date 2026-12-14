@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>نظام الحضور والانصراف</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="الحضور">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--tx:#1b2430;--mut:#6b7686;--pri:#0f766e;--prit:#fff;--bd:#dfe4ea;--ok:#15803d;--bad:#b91c1c;--warn:#b45309;--okb:#dcfce7;--badb:#fee2e2;--warnb:#fef3c7;--grayb:#e8ecf1}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f141a;--card:#18202a;--tx:#e8edf3;--mut:#93a0b0;--pri:#2dd4bf;--prit:#06231f;--bd:#2a3542;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;--okb:#12301c;--badb:#3a1717;--warnb:#3a2c0e;--grayb:#222c38;color-scheme:dark}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:"Segoe UI",Tahoma,Arial,sans-serif;font-size:15px;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+.wrap{max-width:900px;margin:auto;padding:12px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+h1{font-size:18px;margin:0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
+nav{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px;padding-bottom:4px}
+nav button{white-space:nowrap}
+button,select,input{font:inherit;font-size:16px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px 12px}
+button{cursor:pointer}
+button.on,button.pri{background:var(--pri);color:var(--prit);border-color:var(--pri)}
+button.big{width:100%;padding:18px;font-size:18px;font-weight:700;margin-top:8px}
+button.sm{padding:4px 10px;font-size:13px}
+button.no{color:var(--bad)}
+button.lnk{border:0;background:none;color:var(--pri);padding:6px}
+.tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;background:var(--grayb)}
+.t-ok{background:var(--okb);color:var(--ok)}.t-bad{background:var(--badb);color:var(--bad)}.t-warn{background:var(--warnb);color:var(--warn)}
+.sc{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:8px;border-bottom:1px solid var(--bd);text-align:right;white-space:nowrap}
+th{color:var(--mut);font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.mut{color:var(--mut);font-size:13px}
+h3{margin:0 0 8px;font-size:16px}
+.auth{max-width:420px;margin:8vh auto 0}
+.auth input{width:100%;margin:6px 0}
+.auth h1{margin-bottom:12px}
+#toast{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 18px;border-radius:10px;display:none;z-index:9;max-width:90%}
+</style>
+</head>
+<body>
+<div class="wrap"><div id="app"><div class="card">جاري التحميل…</div></div></div>
+<div id="toast"></div>
+<script>
+var DN=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+function pad(n){return String(n).padStart(2,'0')}
+function ymd(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())}
+function addD(s,n){var d=new Date(s+'T12:00:00');d.setDate(d.getDate()+n);return ymd(d)}
+function dow(s){return new Date(s+'T12:00:00').getDay()}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+var today=ymd(new Date());
+function seed(){return{start:today,
+sites:[{id:'s1',name:'المقر الرئيسي',lat:30.0444,lng:31.2357,r:150}],
+shifts:[{id:'m',name:'صباحي',s:'08:00',e:'16:00'},{id:'e',name:'مسائي',s:'16:00',e:'24:00'},{id:'n',name:'ليلي',s:'00:00',e:'08:00'}]}}
+
+/* ---------- الحالة ---------- */
+var S={start:today,sites:[],shifts:[],users:[],sched:{},att:{},leaves:[]};
+var fb={},unsubs=[],dunsubs=[],authUser=null,authMode='in',pendingName='';
+var real=null,me=null,adm=false,role=null,usersLoaded=false,creating=false,triedProfile=false;
+var raw={cfg:null,users:{}},have={},shadow={},pending=false;
+var tab='today',wk=0,sim=false;
+
+/* ---------- Firebase ---------- */
+var SETUP='<div class="card auth"><h1>نظام الحضور والانصراف</h1><p>التطبيق محتاج إعداد Firebase أولاً.</p><p class="mut">افتح ملف <b dir="ltr">firebase-config.js</b> وحط بيانات مشروعك (الخطوات في ملف README).</p></div>';
+async function boot(){
+ var A=document.getElementById('app');
+ try{
+  var cfg=(await import('./firebase-config.js')).firebaseConfig;
+  if(!cfg||!cfg.apiKey||/^PUT/.test(cfg.apiKey)){A.innerHTML=SETUP;return}
+  var B='https://www.gstatic.com/firebasejs/10.12.2/';
+  var m=await Promise.all([import(B+'firebase-app.js'),import(B+'firebase-auth.js'),import(B+'firebase-firestore.js')]);
+  fb.A=m[1];fb.F=m[2];fb.app=m[0].initializeApp(cfg);fb.auth=fb.A.getAuth(fb.app);fb.db=fb.F.getFirestore(fb.app);
+ }catch(e){A.innerHTML='<div class="card auth">تعذّر تحميل التطبيق. تأكد من الإنترنت وجرّب مرة تانية.</div>';return}
+ fb.A.onAuthStateChanged(fb.auth,function(u){
+  teardown();
+  if(!u){authUser=null;real=me=null;showLogin();return}
+  authUser=u;real=me=u.uid;A.innerHTML='<div class="card">جاري التحميل…</div>';start();
+ });
+}
+function listen(ref,ok){unsubs.push(fb.F.onSnapshot(ref,ok,function(e){toast('خطأ في قراءة البيانات: '+(e.code||''))}))}
+function listenD(ref,ok){dunsubs.push(fb.F.onSnapshot(ref,ok,function(e){toast('خطأ في قراءة البيانات: '+(e.code||''))}))}
+function teardown(){unsubs.concat(dunsubs).forEach(function(f){try{f()}catch(e){}});unsubs=[];dunsubs=[];
+ S={start:today,sites:[],shifts:[],users:[],sched:{},att:{},leaves:[]};raw={cfg:null,users:{}};have={};shadow={};role=null;adm=false;usersLoaded=false;creating=false;triedProfile=false;tab='today';sim=false}
+function mark(p){have[p]=1}
+function start(){
+ var F=fb.F;
+ listen(F.doc(fb.db,'cfg/main'),function(s){raw.cfg=s.exists()?s.data():null;if(s.exists())mark('cfg/main');rebuild()});
+ listen(F.collection(fb.db,'users'),function(s){raw.users={};s.docs.forEach(function(d){raw.users[d.id]=d.data();mark('users/'+d.id)});usersLoaded=true;rebuild()});
+}
+function setupData(){
+ dunsubs.forEach(function(f){f()});dunsubs=[];
+ var F=fb.F,staff=role!='emp',cut=addD(today,-45);
+ var q=function(c,range){var r=F.collection(fb.db,c);return staff?(range?F.query(r,F.where('date','>=',cut)):r):F.query(r,F.where('uid','==',real))};
+ listenD(q('att',1),function(s){S.att={};s.docs.forEach(function(d){var x=d.data();mark('att/'+d.id);(S.att[x.uid]=S.att[x.uid]||{})[x.date]={in:x.tin||undefined,out:x.tout||undefined}});sync();refresh()});
+ listenD(q('sched',1),function(s){S.sched={};s.docs.forEach(function(d){var x=d.data();mark('sched/'+d.id);(S.sched[x.uid]=S.sched[x.uid]||{})[x.date]=x.shift});sync();refresh()});
+ listenD(q('leaves'),function(s){S.leaves=[];s.docs.forEach(function(d){var x=d.data();if(!/^[A-Za-z0-9_-]+$/.test(d.id))return;mark('leaves/'+d.id);S.leaves.push({id:d.id,uid:x.uid,type:x.type,from:x.from,to:x.to,status:x.status})});sync();refresh()});
+}
+async function ensureProfile(){
+ if(creating||triedProfile)return;creating=triedProfile=true;
+ try{var F=fb.F,c=await F.getDoc(F.doc(fb.db,'cfg/main')),cf=c.exists()?c.data():null;
+  var nm=pendingName||authUser.displayName||(authUser.email||'').split('@')[0]||'موظف';
+  await F.setDoc(F.doc(fb.db,'users/'+real),{name:nm,role:cf?'emp':'mgr',site:cf?cf.sites[0].id:'s1',shift:cf?cf.shifts[0].id:'m'});
+ }catch(e){toast('تعذّر إنشاء الحساب: '+(e.code||''))}
+ creating=false;
+}
+function rebuild(){
+ var c=raw.cfg||seed();S.sites=c.sites;S.shifts=c.shifts;S.start=c.start;
+ var ru=raw.users[real];
+ if(!ru){if(usersLoaded)ensureProfile();return}
+ adm=ru.role=='mgr';
+ if(role!==ru.role){role=ru.role;setupData()}
+ S.users=Object.keys(raw.users).map(function(id){var r=raw.users[id];return{id:id,name:r.name||'موظف',role:r.role||'emp',site:r.site,shift:r.shift}});
+ if(!U(me))me=real;
+ sync();if(adm)save();refresh();
+}
+function build(){var w={};
+ if(adm){w['cfg/main']={sites:S.sites,shifts:S.shifts,start:S.start};S.users.forEach(function(u){w['users/'+u.id]={name:u.name,role:u.role,site:u.site,shift:u.shift}})}
+ for(var a in S.att)for(var d in S.att[a])w['att/'+a+'_'+d]={uid:a,date:d,tin:S.att[a][d].in||null,tout:S.att[a][d].out||null};
+ for(var a in S.sched)for(var d in S.sched[a])w['sched/'+a+'_'+d]={uid:a,date:d,shift:S.sched[a][d]};
+ S.leaves.forEach(function(l){w['leaves/'+l.id]={id:l.id,uid:l.uid,type:l.type,from:l.from,to:l.to,status:l.status}});return w}
+function sync(){var w=build();for(var p in w)if(have[p])shadow[p]=JSON.stringify(w[p])}
+function save(){if(!fb.db||!real)return;var w=build();Object.keys(w).forEach(function(p){var j=JSON.stringify(w[p]);if(shadow[p]!==j){shadow[p]=j;fb.F.setDoc(fb.F.doc(fb.db,p),w[p]).catch(function(){delete shadow[p];toast('لا تملك صلاحية هذا التعديل')})}})}
+function refresh(){var e=document.activeElement;if(e&&/INPUT|SELECT/.test(e.tagName)&&document.getElementById('app').contains(e)){pending=true;return}render()}
+document.addEventListener('focusout',function(){if(pending){pending=false;setTimeout(render,0)}});
+document.addEventListener('visibilitychange',function(){if(!document.hidden){var t=ymd(new Date());if(t!=today){today=t;wk=0;if(real)refresh()}}});
+
+/* ---------- تسجيل الدخول ---------- */
+function showLogin(){
+ var up=authMode=='up';
+ document.getElementById('app').innerHTML='<div class="card auth"><h1>نظام الحضور والانصراف</h1>'+
+ (up?'<input id="an" placeholder="الاسم الكامل" autocomplete="name">':'')+
+ '<input id="ae" type="email" dir="ltr" placeholder="البريد الإلكتروني" autocomplete="email">'+
+ '<input id="ap" type="password" dir="ltr" placeholder="كلمة السر" autocomplete="'+(up?'new-password':'current-password')+'">'+
+ '<button class="big pri" onclick="doAuth()">'+(up?'إنشاء حساب':'دخول')+'</button>'+
+ '<div class="row"><button class="lnk" onclick="authMode=\''+(up?'in':'up')+'\';showLogin()">'+(up?'عندي حساب بالفعل':'حساب جديد')+'</button>'+(up?'':'<button class="lnk" onclick="resetPw()">نسيت كلمة السر</button>')+'</div></div>'}
+function aerr(e){var c=e&&e.code||'';return({'auth/invalid-credential':'البريد أو كلمة السر غير صحيحة','auth/wrong-password':'البريد أو كلمة السر غير صحيحة','auth/user-not-found':'البريد أو كلمة السر غير صحيحة','auth/email-already-in-use':'البريد ده مسجّل قبل كده','auth/weak-password':'كلمة السر ضعيفة (6 أحرف على الأقل)','auth/invalid-email':'البريد الإلكتروني غير صحيح','auth/too-many-requests':'محاولات كتير، جرّب بعد شوية','auth/network-request-failed':'مفيش اتصال بالإنترنت'})[c]||('حدث خطأ ('+c+')')}
+async function doAuth(){
+ var e=document.getElementById('ae').value.trim(),p=document.getElementById('ap').value,up=authMode=='up';
+ if(!e||!p){toast('اكتب البريد وكلمة السر');return}
+ try{
+  if(up){var n=document.getElementById('an').value.trim();if(!n){toast('اكتب اسمك');return}pendingName=n;
+   var r=await fb.A.createUserWithEmailAndPassword(fb.auth,e,p);try{await fb.A.updateProfile(r.user,{displayName:n})}catch(x){}}
+  else await fb.A.signInWithEmailAndPassword(fb.auth,e,p);
+ }catch(x){toast(aerr(x))}
+}
+async function resetPw(){var e=document.getElementById('ae').value.trim();if(!e){toast('اكتب بريدك أولاً');return}
+ try{await fb.A.sendPasswordResetEmail(fb.auth,e);toast('تم إرسال رابط تغيير كلمة السر على بريدك')}catch(x){toast(aerr(x))}}
+function logout(){authMode='in';fb.A.signOut(fb.auth)}
+
+/* ---------- المنطق ---------- */
+function U(id){return S.users.find(function(u){return u.id==id})}
+function SH(id){return S.shifts.find(function(s){return s.id==id})}
+function siteOf(u){return S.sites.find(function(s){return s.id==u.site})||S.sites[0]}
+function toast(m){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(function(){t.style.display='none'},3500)}
+function onLeave(uid,d){return S.leaves.find(function(l){return l.uid==uid&&l.status=='approved'&&d>=l.from&&d<=l.to})}
+function shiftOf(uid,d){var o=(S.sched[uid]||{})[d];if(o!==undefined)return o;if(dow(d)==5)return'off';return U(uid).shift}
+function status(uid,d){
+ if(onLeave(uid,d))return['إجازة','t-warn'];
+ var s=shiftOf(uid,d);if(s=='off')return['راحة',''];
+ var a=(S.att[uid]||{})[d];
+ if(a&&a.in){var sh=SH(s),lim=sh?(+sh.s.slice(0,2))*60+(+sh.s.slice(3))+15:0,t=(+a.in.slice(0,2))*60+(+a.in.slice(3));return t>lim?['متأخر','t-warn']:['حاضر','t-ok']}
+ if(d<today&&d>=S.start)return['غياب','t-bad'];
+ return d==today?['لم يبصم بعد','']:['—',''];
+}
+function dist(a,b,c,d){var R=6371000,p=Math.PI/180,x=(c-a)*p,y=(d-b)*p,h=Math.sin(x/2)*Math.sin(x/2)+Math.cos(a*p)*Math.cos(c*p)*Math.sin(y/2)*Math.sin(y/2);return 2*R*Math.asin(Math.sqrt(h))}
+function getPos(cb,site){
+ if(sim&&adm){cb({lat:site.lat,lng:site.lng});return}
+ if(!navigator.geolocation){toast('المتصفح لا يدعم تحديد الموقع');return}
+ navigator.geolocation.getCurrentPosition(function(p){cb({lat:p.coords.latitude,lng:p.coords.longitude})},function(){toast('تعذّر تحديد موقعك. اسمح للتطبيق بالوصول للموقع.')},{enableHighAccuracy:true,timeout:15000,maximumAge:0});
+}
+function punch(type){
+ var u=U(me),site=siteOf(u);
+ getPos(function(p){
+  var dd=Math.round(dist(p.lat,p.lng,site.lat,site.lng));
+  if(dd>site.r){toast('أنت خارج نطاق العمل (على بُعد '+dd+' متر، المسموح '+site.r+' م)');return}
+  var n=new Date(),t=pad(n.getHours())+':'+pad(n.getMinutes());
+  S.att[me]=S.att[me]||{};var a=S.att[me][today]=S.att[me][today]||{};
+  if(type=='in'){if(a.in){toast('تم تسجيل الحضور مسبقاً');return}a.in=t}else{if(!a.in){toast('سجّل الحضور أولاً');return}if(a.out){toast('تم تسجيل الانصراف مسبقاً');return}a.out=t}
+  save();toast(type=='in'?'تم تسجيل الحضور '+t:'تم تسجيل الانصراف '+t);render();
+ },site);
+}
+function tg(s){return'<span class="tag '+s[1]+'">'+s[0]+'</span>'}
+function shl(id){if(id=='off')return'راحة';var s=SH(id);return s?esc(s.name)+' ('+esc(s.s)+'–'+esc(s.e)+')':'—'}
+function team(){var u=U(me);return S.users.filter(function(x){return u.role=='mgr'?true:(x.site==u.site&&x.role=='emp')})}
+function tabs(){var r=U(me).role,t=[['today','اليوم'],['hist','سجلي'],['lv','إجازاتي']];
+ if(r!='emp')t.push(['tm','الفريق اليوم'],['sc','الجدول والشيفتات'],['rq','الطلبات']);
+ if(r=='mgr')t.push(['rp','التقارير'],['ad','الإعدادات']);return t}
+
+/* ---------- الشاشات ---------- */
+var V={
+today:function(){var u=U(me),sh=shiftOf(me,today),a=(S.att[me]||{})[today]||{},site=siteOf(u);
+ return'<div class="card"><h3>'+DN[dow(today)]+' '+today+'</h3><div>شيفت اليوم: <b>'+(onLeave(me,today)?'إجازة':shl(sh))+'</b></div><div>الحالة: '+tg(status(me,today))+'</div><div class="mut">الحضور: '+(a.in||'—')+' | الانصراف: '+(a.out||'—')+'</div><div class="mut">موقع العمل: '+esc(site.name)+' (النطاق '+site.r+' م)</div>'+
+ '<button class="big pri" onclick="punch(\'in\')">بصمة حضور</button><button class="big" onclick="punch(\'out\')">بصمة انصراف</button>'+
+ (adm?'<label class="row mut"><input type="checkbox" '+(sim?'checked':'')+' onchange="sim=this.checked"> وضع التجربة (للمدير فقط): افترض أنني داخل موقع العمل</label>':'')+'</div>'},
+hist:function(){var h='';for(var i=0;i<14;i++){var d=addD(today,-i),a=(S.att[me]||{})[d]||{};h+='<tr><td>'+d+'</td><td>'+DN[dow(d)]+'</td><td>'+(onLeave(me,d)?'إجازة':shl(shiftOf(me,d)))+'</td><td>'+(a.in||'—')+'</td><td>'+(a.out||'—')+'</td><td>'+tg(status(me,d))+'</td></tr>'}
+ return'<div class="card sc"><h3>آخر 14 يوم</h3><table><tr><th>التاريخ</th><th>اليوم</th><th>الشيفت</th><th>حضور</th><th>انصراف</th><th>الحالة</th></tr>'+h+'</table></div>'},
+lv:function(){var h=S.leaves.filter(function(l){return l.uid==me}).map(function(l){return'<tr><td>'+esc(l.type)+'</td><td>'+esc(l.from)+'</td><td>'+esc(l.to)+'</td><td>'+stt(l.status)+'</td></tr>'}).join('');
+ return'<div class="card"><h3>طلب إجازة</h3><div class="row"><select id="lt"><option>اعتيادية</option><option>عارضة</option><option>مرضية</option><option>بدون مرتب</option></select><input type="date" id="lf" value="'+today+'"><input type="date" id="le" value="'+today+'"><button class="pri" onclick="reqL()">إرسال الطلب</button></div></div><div class="card sc"><h3>طلباتي</h3><table><tr><th>النوع</th><th>من</th><th>إلى</th><th>الحالة</th></tr>'+h+'</table></div>'},
+tm:function(){var h=team().map(function(u){var a=(S.att[u.id]||{})[today]||{};return'<tr><td>'+esc(u.name)+'</td><td>'+(onLeave(u.id,today)?'إجازة':shl(shiftOf(u.id,today)))+'</td><td>'+(a.in||'—')+'</td><td>'+(a.out||'—')+'</td><td>'+tg(status(u.id,today))+'</td></tr>'}).join('');
+ return'<div class="card sc"><h3>حضور الفريق اليوم</h3><table><tr><th>الموظف</th><th>الشيفت</th><th>حضور</th><th>انصراف</th><th>الحالة</th></tr>'+h+'</table></div>'},
+sc:function(){var base=addD(today,-((dow(today)+1)%7)+wk*7),ds=[];for(var i=0;i<7;i++)ds.push(addD(base,i));
+ var opts=function(v){return'<option value="off"'+(v=='off'?' selected':'')+'>راحة</option>'+S.shifts.map(function(s){return'<option value="'+esc(s.id)+'"'+(v==s.id?' selected':'')+'>'+esc(s.name)+'</option>'}).join('')};
+ var h=team().map(function(u){return'<tr><td>'+esc(u.name)+'</td>'+ds.map(function(d){return'<td><select onchange="setS(\''+u.id+'\',\''+d+'\',this.value)">'+opts(shiftOf(u.id,d))+'</select></td>'}).join('')+'</tr>'}).join('');
+ return'<div class="card sc"><h3>جدول الأسبوع</h3><div class="row"><button class="sm" onclick="wk--;render()">الأسبوع السابق</button><button class="sm" onclick="wk=0;render()">الحالي</button><button class="sm" onclick="wk++;render()">التالي</button></div><table><tr><th>الموظف</th>'+ds.map(function(d){return'<th>'+DN[dow(d)]+'<br><span class="mut">'+d.slice(5)+'</span></th>'}).join('')+'</tr>'+h+'</table><div class="mut">غيّر الشيفت من القائمة وسيُحفظ تلقائياً. الأيام المعتمدة كإجازة تظهر كإجازة في الحضور.</div></div>'},
+rq:function(){var r=U(me).role,ids=team().map(function(u){return u.id}),L=S.leaves.filter(function(l){return l.status=='pending'&&l.uid!=me&&ids.indexOf(l.uid)>-1&&U(l.uid)&&(r=='mgr'||U(l.uid).role=='emp')});
+ var h=L.map(function(l){return'<tr><td>'+esc(U(l.uid).name)+'</td><td>'+esc(l.type)+'</td><td>'+esc(l.from)+'</td><td>'+esc(l.to)+'</td><td><button class="sm pri" onclick="dec(\''+l.id+'\',\'approved\')">موافقة</button> <button class="sm no" onclick="dec(\''+l.id+'\',\'rejected\')">رفض</button></td></tr>'}).join('')||'<tr><td colspan="5" class="mut">لا توجد طلبات معلّقة</td></tr>';
+ return'<div class="card sc"><h3>طلبات الإجازات المعلّقة</h3><table><tr><th>الموظف</th><th>النوع</th><th>من</th><th>إلى</th><th></th></tr>'+h+'</table>'+(r=='sup'?'<div class="mut">المشرف يوافق على طلبات الموظفين، وطلبات المشرفين عند المدير.</div>':'')+'</div>'},
+rp:function(){var h=S.users.map(function(u){var c={'حاضر':0,'متأخر':0,'غياب':0,'إجازة':0};for(var i=0;i<30;i++){var d=addD(today,-i);if(d<S.start)break;var s=status(u.id,d)[0];if(c[s]!==undefined)c[s]++}
+ return'<tr><td>'+esc(u.name)+'</td><td>'+c['حاضر']+'</td><td>'+c['متأخر']+'</td><td>'+c['غياب']+'</td><td>'+c['إجازة']+'</td></tr>'}).join('');
+ return'<div class="card sc"><h3>ملخص آخر 30 يوم</h3><table><tr><th>الموظف</th><th>حضور</th><th>تأخير</th><th>غياب</th><th>إجازات</th></tr>'+h+'</table><div class="mut">يُحتسب التأخير بعد 15 دقيقة من بداية الشيفت، والغياب لأي يوم عمل بدون بصمة أو إجازة.</div></div>'},
+ad:function(){var sites=S.sites.map(function(s){return'<div class="row"><input value="'+esc(s.name)+'" onchange="ed(\'sites\',\''+s.id+'\',\'name\',this.value)"><input type="number" step="any" value="'+s.lat+'" onchange="ed(\'sites\',\''+s.id+'\',\'lat\',+this.value)"><input type="number" step="any" value="'+s.lng+'" onchange="ed(\'sites\',\''+s.id+'\',\'lng\',+this.value)"><input type="number" value="'+s.r+'" style="width:80px" onchange="ed(\'sites\',\''+s.id+'\',\'r\',+this.value)"><button class="sm" onclick="here(\''+s.id+'\')">موقعي الحالي</button></div>'}).join('');
+ var shs=S.shifts.map(function(s){return'<div class="row"><input value="'+esc(s.name)+'" onchange="ed(\'shifts\',\''+s.id+'\',\'name\',this.value)"><input type="time" value="'+esc(s.s)+'" onchange="ed(\'shifts\',\''+s.id+'\',\'s\',this.value)"><input type="time" value="'+(s.e=='24:00'?'23:59':esc(s.e))+'" onchange="ed(\'shifts\',\''+s.id+'\',\'e\',this.value)"></div>'}).join('');
+ var us=S.users.map(function(u){var ro=function(v){return['emp','sup','mgr'].map(function(k){return'<option value="'+k+'"'+(v==k?' selected':'')+'>'+{emp:'موظف',sup:'مشرف',mgr:'مدير'}[k]+'</option>'}).join('')},so=function(v){return S.shifts.map(function(s){return'<option value="'+esc(s.id)+'"'+(v==s.id?' selected':'')+'>'+esc(s.name)+'</option>'}).join('')},io=function(v){return S.sites.map(function(s){return'<option value="'+esc(s.id)+'"'+(v==s.id?' selected':'')+'>'+esc(s.name)+'</option>'}).join('')};return'<tr><td>'+esc(u.name)+'</td><td><select onchange="ed(\'users\',\''+u.id+'\',\'role\',this.value)">'+ro(u.role)+'</select></td><td><select onchange="ed(\'users\',\''+u.id+'\',\'shift\',this.value)">'+so(u.shift)+'</select></td><td><select onchange="ed(\'users\',\''+u.id+'\',\'site\',this.value)">'+io(u.site)+'</select></td></tr>'}).join('');
+ return'<div class="card"><h3>مواقع العمل</h3><div class="mut">الاسم / خط العرض / خط الطول / النطاق بالمتر</div>'+sites+'<div class="row"><button class="sm pri" onclick="addSite()">+ موقع جديد</button></div><div class="mut">وإنت واقف في مكان العمل اضغط «موقعي الحالي» عشان تضبط الإحداثيات.</div></div>'+
+ '<div class="card"><h3>أنواع الشيفتات</h3>'+shs+'<div class="row"><button class="sm pri" onclick="addShift()">+ شيفت جديد</button></div></div>'+
+ '<div class="card sc"><h3>الموظفون</h3><table><tr><th>الاسم</th><th>الصلاحية</th><th>الشيفت الافتراضي</th><th>موقع العمل</th></tr>'+us+'</table><div class="mut">كل موظف يعمل «حساب جديد» من التطبيق بيظهر هنا تلقائياً كموظف. غيّر صلاحيته وشيفته وموقعه من هنا.</div></div>'}
+};
+function stt(s){return s=='approved'?'<span class="tag t-ok">موافق عليها</span>':s=='rejected'?'<span class="tag t-bad">مرفوضة</span>':'<span class="tag t-warn">قيد المراجعة</span>'}
+function reqL(){var f=document.getElementById('lf').value,e=document.getElementById('le').value;if(!f||!e||e<f){toast('تحقق من التواريخ');return}
+ S.leaves.push({id:'l'+Date.now(),uid:me,type:document.getElementById('lt').value,from:f,to:e,status:'pending'});save();toast('تم إرسال الطلب');render()}
+function dec(id,st){S.leaves.find(function(l){return l.id==id}).status=st;save();render()}
+function setS(u,d,v){S.sched[u]=S.sched[u]||{};S.sched[u][d]=v;save();toast('تم تحديث الشيفت')}
+function ed(k,id,f,v){if(k=='users'&&id==real&&f=='role'&&v!='mgr'){toast('لا يمكنك تغيير صلاحيتك أنت');render();return}
+ S[k].find(function(x){return x.id==id})[f]=v;save();toast('تم الحفظ')}
+function here(id){var s=S.sites.find(function(x){return x.id==id});sim=false;getPos(function(p){ed('sites',id,'lat',p.lat);ed('sites',id,'lng',p.lng);render()},s)}
+function addSite(){S.sites.push({id:'s'+Date.now(),name:'موقع جديد',lat:30.0444,lng:31.2357,r:150});save();render()}
+function addShift(){S.shifts.push({id:'x'+Date.now(),name:'شيفت جديد',s:'09:00',e:'17:00'});save();render()}
+function render(){if(!real||!U(me)){return}var u=U(me),t=tabs();if(!t.some(function(x){return x[0]==tab}))tab='today';
+ document.getElementById('app').innerHTML='<header><h1>نظام الحضور والانصراف</h1><div class="row" style="margin:0"><span class="mut">'+esc((U(real)||{}).name)+'</span>'+(U(real)&&U(real).role=='mgr'?'<select onchange="me=this.value;tab=\'today\';render()">'+S.users.map(function(x){return'<option value="'+x.id+'"'+(x.id==me?' selected':'')+'>'+(x.id==real?'أنا — ':'معاينة: ')+esc(x.name)+'</option>'}).join('')+'</select>':'')+'<button class="sm" onclick="logout()">خروج</button></div></header><nav>'+t.map(function(x){return'<button class="'+(x[0]==tab?'on':'')+'" onclick="tab=\''+x[0]+'\';render()">'+x[1]+'</button>'}).join('')+'</nav>'+V[tab]()}
+
+boot();
+if('serviceWorker' in navigator)window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})});
+</script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasProfile() { return exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isMgr() { return signedIn() && hasProfile() && me().role == 'mgr'; }
+    function isStaff() { return signedIn() && hasProfile() && me().role in ['sup', 'mgr']; }
+
+    // أول حساب يتسجل (لما مفيش إعدادات) بيبقى المدير، وأي حساب بعده بيبقى موظف
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.auth.uid == uid
+        && (request.resource.data.role == 'emp'
+            || (request.resource.data.role == 'mgr' && !exists(/databases/$(database)/documents/cfg/main)));
+      allow update: if isMgr()
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name']));
+    }
+
+    match /cfg/{id} {
+      allow read: if signedIn();
+      allow write: if isMgr();
+    }
+
+    // البصمة: الموظف يسجل حضوره وانصرافه مرة واحدة فقط، والمدير يعدّل
+    match /att/{id} {
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isStaff());
+      allow create: if signedIn() && hasProfile()
+        && (request.resource.data.uid == request.auth.uid || isMgr())
+        && id == request.resource.data.uid + '_' + request.resource.data.date;
+      allow update: if isMgr()
+        || (signedIn() && resource.data.uid == request.auth.uid
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.tin == resource.data.tin
+            && resource.data.tout == null);
+    }
+
+    match /sched/{id} {
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isStaff());
+      allow write: if isStaff();
+    }
+
+    match /leaves/{id} {
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isStaff());
+      allow create: if signedIn() && hasProfile()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.id == id
+        && request.resource.data.status == 'pending';
+      allow update: if isMgr()
+        || (isStaff() && resource.data.uid != request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']));
+    }
+  }
+}
